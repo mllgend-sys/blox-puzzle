@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Blox Puzzle - AWS Real-Time Web App</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #121826;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+        h1 { margin-bottom: 5px; color: #38bdf8; }
+        .status-bar {
+            background: #1e293b;
+            padding: 10px 20px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+            display: flex;
+            gap: 15px;
+            align-items: center;
+            flex-wrap: wrap;
+        }
+        input {
+            padding: 8px;
+            border-radius: 5px;
+            border: 1px solid #475569;
+            background: #0f172a;
+            color: white;
+            width: 340px;
+        }
+        button {
+            padding: 8px 16px;
+            border: none;
+            border-radius: 5px;
+            background: #0284c7;
+            color: white;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        button:hover { background: #0369a1; }
+        .game-wrapper {
+            display: flex;
+            gap: 25px;
+            align-items: flex-start;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .board {
+            display: grid;
+            grid-template-columns: repeat(8, 38px);
+            grid-template-rows: repeat(8, 38px);
+            gap: 4px;
+            background: #1e293b;
+            padding: 10px;
+            border-radius: 10px;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+        }
+        .cell {
+            width: 38px;
+            height: 38px;
+            background: #334155;
+            border-radius: 5px;
+            cursor: pointer;
+            transition: background 0.15s;
+        }
+        .cell.filled { background: #f59e0b; box-shadow: inset 0 0 6px rgba(0,0,0,0.3); }
+        .cell:hover { opacity: 0.85; }
+        .panel {
+            background: #1e293b;
+            padding: 15px;
+            border-radius: 10px;
+            width: 260px;
+        }
+        .score-box { font-size: 24px; font-weight: bold; color: #4ade80; margin: 10px 0; }
+        .pieces { display: flex; gap: 10px; margin: 15px 0; }
+        .piece-btn {
+            background: #334155;
+            padding: 10px;
+            border-radius: 6px;
+            cursor: pointer;
+            border: 2px solid transparent;
+            text-align: center;
+            flex: 1;
+        }
+        .piece-btn.active { border-color: #38bdf8; background: #0f172a; }
+        #log {
+            background: #0f172a;
+            color: #94a3b8;
+            font-family: monospace;
+            font-size: 12px;
+            height: 150px;
+            overflow-y: auto;
+            padding: 10px;
+            border-radius: 6px;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>BLOX PUZZLE</h1>
+    <div class="status-bar">
+        <input type="text" id="wsUrl" placeholder="Tempel WebSocket URL (wss://...)" value="">
+        <button onclick="connectWS()">Hubungkan AWS</button>
+        <span id="statusText" style="color: #f87171; font-weight: bold;">● Terputus</span>
+    </div>
+
+    <div class="game-wrapper">
+        <div class="board" id="board"></div>
+
+        <div class="panel">
+            <div>Skor Bersama:</div>
+            <div class="score-box" id="score">0</div>
+
+            <div>Pilih Bentuk Blok:</div>
+            <div class="pieces">
+                <div class="piece-btn active" onclick="selectPiece(0, this)">■<br><small>1x1</small></div>
+                <div class="piece-btn" onclick="selectPiece(1, this)">■■<br><small>1x2</small></div>
+                <div class="piece-btn" onclick="selectPiece(2, this)">■■<br>■■<br><small>2x2</small></div>
+            </div>
+
+            <button style="width:100%; background:#dc2626;" onclick="resetBoard()">Reset Papan</button>
+
+            <div style="margin-top:15px; font-size:13px;">Aktivitas WebSocket:</div>
+            <div id="log"></div>
+        </div>
+    </div>
+
+    <script>
+        const SIZE = 8;
+        let grid = Array(SIZE).fill().map(() => Array(SIZE).fill(0));
+        let score = 0;
+        let selectedPiece = 0;
+        let ws = null;
+
+        const SHAPES = [
+            [[0, 0]],                         // 1x1
+            [[0, 0], [0, 1]],                 // 1x2 horizontal
+            [[0, 0], [0, 1], [1, 0], [1, 1]]  // 2x2 kotak
+        ];
+
+        const boardEl = document.getElementById('board');
+        const logEl = document.getElementById('log');
+
+        function addLog(msg) {
+            logEl.innerHTML += `<div>> ${msg}</div>`;
+            logEl.scrollTop = logEl.scrollHeight;
+        }
+
+        function renderBoard() {
+            boardEl.innerHTML = '';
+            for (let r = 0; r < SIZE; r++) {
+                for (let c = 0; c < SIZE; c++) {
+                    const cell = document.createElement('div');
+                    cell.className = 'cell' + (grid[r][c] ? ' filled' : '');
+                    cell.onclick = () => placePiece(r, c);
+                    boardEl.appendChild(cell);
+                }
+            }
+            document.getElementById('score').innerText = score;
+        }
+
+        function selectPiece(idx, el) {
+            selectedPiece = idx;
+            document.querySelectorAll('.piece-btn').forEach(b => b.classList.remove('active'));
+            el.classList.add('active');
+        }
+
+        function placePiece(r, c) {
+            const shape = SHAPES[selectedPiece];
+            for (let [dr, dc] of shape) {
+                let nr = r + dr, nc = c + dc;
+                if (nr >= SIZE || nc >= SIZE || grid[nr][nc] === 1) {
+                    addLog("Posisi tidak valid!");
+                    return;
+                }
+            }
+
+            for (let [dr, dc] of shape) {
+                grid[r + dr][c + dc] = 1;
+            }
+            score += shape.length * 10;
+
+            checkLines();
+            renderBoard();
+            sendSync("PLACE_BLOCK");
+        }
+
+        function checkLines() {
+            let cleared = 0;
+            for (let r = 0; r < SIZE; r++) {
+                if (grid[r].every(val => val === 1)) {
+                    grid[r] = Array(SIZE).fill(0);
+                    cleared++;
+                }
+            }
+            for (let c = 0; c < SIZE; c++) {
+                let full = true;
+                for (let r = 0; r < SIZE; r++) {
+                    if (grid[r][c] === 0) full = false;
+                }
+                if (full) {
+                    for (let r = 0; r < SIZE; r++) grid[r][c] = 0;
+                    cleared++;
+                }
+            }
+            if (cleared > 0) {
+                score += cleared * 100;
+                addLog(`Garis penuh dibersihkan! (+${cleared * 100})`);
+            }
+        }
+
+        function resetBoard() {
+            grid = Array(SIZE).fill().map(() => Array(SIZE).fill(0));
+            score = 0;
+            renderBoard();
+            sendSync("RESET_BOARD");
+        }
+
+        function connectWS() {
+            const url = document.getElementById('wsUrl').value.trim();
+            if (!url) {
+                alert("Masukkan WebSocket URL dari API Gateway terlebih dahulu!");
+                return;
+            }
+
+            ws = new WebSocket(url);
+            addLog("Menghubungkan ke AWS...");
+
+            ws.onopen = () => {
+                document.getElementById('statusText').innerText = "● Terhubung";
+                document.getElementById('statusText').style.color = "#4ade80";
+                addLog("Tersambung ke WebSocket!");
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                if (data.type === "BOARD_UPDATE" && data.grid) {
+                    grid = data.grid;
+                    score = data.score;
+                    renderBoard();
+                    addLog(`Update diterima (${data.move})`);
+                }
+            };
+
+            ws.onclose = () => {
+                document.getElementById('statusText').innerText = "● Terputus";
+                document.getElementById('statusText').style.color = "#f87171";
+                addLog("Koneksi terputus.");
+            };
+        }
+
+        function sendSync(moveType) {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({
+                    action: "makeMove",
+                    move: moveType,
+                    score: score,
+                    grid: grid
+                }));
+            }
+        }
+
+        renderBoard();
+    </script>
+</body>
+</html>
